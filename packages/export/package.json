@@ -1,0 +1,26 @@
+{
+    "name": "@deckforge/export",
+    "version": "0.1.0",
+    "private": true,
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "scripts": {
+        "build": "tsc",
+        "lint": "tsc --noEmit",
+        "test": "vitest run",
+        "clean": "rm -rf dist"
+    },
+    "dependencies": {
+        "@deckforge/cdm": "workspace:*",
+        "@deckforge/layout": "workspace:*",
+        "chart.js": "^4.4.0",
+        "chartjs-node-canvas": "^4.1.6",
+        "pptxgenjs": "^3.12.0",
+        "puppeteer": "^22.0.0"
+    },
+    "devDependencies": {
+        "@deckforge/tsconfig": "workspace:*",
+        "typescript": "^5.4.0",
+        "vitest": "^1.6.0"
+    }
+}

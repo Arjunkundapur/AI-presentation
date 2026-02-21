@@ -1,0 +1,1716 @@
+openapi: '3.1.0'
+info:
+  title: DeckForge API
+  version: 1.0.0
+  description: |
+    RESTful API for DeckForge — AI-powered presentation platform.
+    All endpoints require JWT authentication unless otherwise noted.
+    Workspace scoping is enforced via tenant isolation middleware.
+  contact:
+    name: DeckForge Team
+  license:
+    name: MIT
+
+servers:
+  - url: http://localhost:3001/api/v1
+    description: Local development
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Auth
+    description: Authentication and user management
+  - name: Documents
+    description: Document CRUD, versioning, and sharing
+  - name: Templates
+    description: Template management and data bindings
+  - name: DataSources
+    description: External data connections and queries
+  - name: AI
+    description: AI-powered generation and editing (Ollama-backed)
+  - name: Export
+    description: PPTX and PDF export pipeline
+  - name: Workflows
+    description: Scheduled and triggered workflow automation
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    # ─── Common ───
+    Error:
+      type: object
+      required: [error, message, correlationId]
+      properties:
+        error:
+          type: string
+          examples: ['VALIDATION_ERROR']
+        message:
+          type: string
+          examples: ['Invalid request body']
+        correlationId:
+          type: string
+          format: uuid
+        details:
+          type: array
+          items:
+            type: object
+            properties:
+              field: { type: string }
+              message: { type: string }
+
+    Pagination:
+      type: object
+      properties:
+        page: { type: integer, minimum: 1 }
+        pageSize: { type: integer, minimum: 1, maximum: 100 }
+        total: { type: integer }
+        totalPages: { type: integer }
+
+    # ─── Auth ───
+    RegisterRequest:
+      type: object
+      required: [email, password, displayName, workspaceName]
+      properties:
+        email: { type: string, format: email, examples: ['alex@company.com'] }
+        password: { type: string, minLength: 8, maxLength: 128, examples: ['s3cur3P@ssword!'] }
+        displayName: { type: string, maxLength: 255, examples: ['Alex Chen'] }
+        workspaceName: { type: string, maxLength: 255, examples: ['Marketing Team'] }
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email, examples: ['alex@company.com'] }
+        password: { type: string, examples: ['s3cur3P@ssword!'] }
+
+    AuthResponse:
+      type: object
+      required: [accessToken, refreshToken, user]
+      properties:
+        accessToken: { type: string }
+        refreshToken: { type: string }
+        expiresIn: { type: integer, examples: [900] }
+        user:
+          $ref: '#/components/schemas/UserProfile'
+
+    RefreshRequest:
+      type: object
+      required: [refreshToken]
+      properties:
+        refreshToken: { type: string }
+
+    UserProfile:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        displayName: { type: string }
+        avatarUrl: { type: string, nullable: true }
+        workspaces:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              name: { type: string }
+              slug: { type: string }
+              role: { type: string, enum: [OWNER, EDITOR, VIEWER, DATA_MANAGER, WORKFLOW_MANAGER] }
+
+    # ─── Documents ───
+    CreateDocumentRequest:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, maxLength: 500, examples: ['Q4 Revenue Review'] }
+        folderId: { type: string, format: uuid, nullable: true }
+        content:
+          description: 'CDM JSON. If omitted, creates a blank single-slide document.'
+          type: object
+        themeId: { type: string, format: uuid, nullable: true }
+
+    UpdateDocumentRequest:
+      type: object
+      required: [content, expectedVersion]
+      properties:
+        title: { type: string, maxLength: 500 }
+        content: { type: object, description: 'Full CDM JSON' }
+        expectedVersion:
+          type: integer
+          description: 'Optimistic locking — must match current version'
+        changeNote: { type: string, maxLength: 1000 }
+
+    DocumentResponse:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        workspaceId: { type: string, format: uuid }
+        title: { type: string }
+        content: { type: object, description: 'CDM JSON' }
+        cdmVersion: { type: string, examples: ['1.0.0'] }
+        currentVersion: { type: integer }
+        folderId: { type: string, format: uuid, nullable: true }
+        createdBy:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            displayName: { type: string }
+        updatedAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+
+    DocumentVersionResponse:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        version: { type: integer }
+        cdmVersion: { type: string }
+        changeNote: { type: string, nullable: true }
+        createdBy:
+          type: object
+          properties:
+            id: { type: string, format: uuid }
+            displayName: { type: string }
+        createdAt: { type: string, format: date-time }
+
+    CreateShareLinkRequest:
+      type: object
+      properties:
+        password: { type: string, nullable: true, description: 'Optionally password-protect the link' }
+        allowDownload: { type: boolean, default: false }
+        expiresAt: { type: string, format: date-time, nullable: true }
+
+    ShareLinkResponse:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        token: { type: string }
+        url: { type: string, format: uri, examples: ['https://deckforge.local/shared/abc123token'] }
+        allowDownload: { type: boolean }
+        expiresAt: { type: string, format: date-time, nullable: true }
+        viewCount: { type: integer }
+        createdAt: { type: string, format: date-time }
+
+    # ─── Templates ───
+    CreateTemplateRequest:
+      type: object
+      required: [name, content]
+      properties:
+        name: { type: string, maxLength: 255, examples: ['Monthly Revenue Report'] }
+        description: { type: string, maxLength: 2000 }
+        category: { type: string, maxLength: 100, examples: ['Reports'] }
+        content: { type: object, description: 'CDM JSON with {{placeholder}} bindings' }
+        documentId: { type: string, format: uuid, nullable: true, description: 'Clone from existing doc' }
+
+    TemplateResponse:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        category: { type: string, nullable: true }
+        content: { type: object }
+        thumbnail: { type: string, nullable: true }
+        bindings:
+          type: array
+          items: { $ref: '#/components/schemas/BindingResponse' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+
+    CreateBindingRequest:
+      type: object
+      required: [queryId, placeholder, columnName]
+      properties:
+        queryId: { type: string, format: uuid }
+        placeholder: { type: string, examples: ['{{region_name}}'] }
+        columnName: { type: string, examples: ['region'] }
+        transform: { type: string, enum: [uppercase, lowercase, currency, percentage, date, number], nullable: true }
+        defaultValue: { type: string, nullable: true }
+
+    BindingResponse:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        queryId: { type: string, format: uuid }
+        placeholder: { type: string }
+        columnName: { type: string }
+        transform: { type: string, nullable: true }
+        defaultValue: { type: string, nullable: true }
+
+    # ─── Data Sources ───
+    CreateDataSourceRequest:
+      type: object
+      required: [name, type, config]
+      properties:
+        name: { type: string, maxLength: 255, examples: ['Production DB'] }
+        type: { type: string, enum: [POSTGRESQL, GOOGLE_SHEETS] }
+        config:
+          type: object
+          description: 'Connection config (non-sensitive: host, port, database, spreadsheetId)'
+          examples:
+            - { host: 'db.company.com', port: 5432, database: 'analytics', username: 'readonly' }
+        credentials:
+          type: object
+          description: 'Sensitive credentials (will be encrypted at rest)'
+          properties:
+            password: { type: string }
+            oauthToken: { type: string }
+
+    DataSourceResponse:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        type: { type: string }
+        config: { type: object }
+        isActive: { type: boolean }
+        lastTestedAt: { type: string, format: date-time, nullable: true }
+        lastTestOk: { type: boolean, nullable: true }
+        createdAt: { type: string, format: date-time }
+
+    TestConnectionResponse:
+      type: object
+      properties:
+        success: { type: boolean }
+        latencyMs: { type: integer }
+        error: { type: string, nullable: true }
+        tables:
+          type: array
+          items: { type: string }
+
+    CreateQueryRequest:
+      type: object
+      required: [dataSourceId, name, queryText]
+      properties:
+        dataSourceId: { type: string, format: uuid }
+        name: { type: string, maxLength: 255, examples: ['Revenue by Region'] }
+        queryText: { type: string, examples: ['SELECT region, SUM(revenue) as total FROM sales WHERE quarter = $1 GROUP BY region'] }
+        parameters:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string, examples: ['quarter'] }
+              type: { type: string, enum: [string, integer, float, boolean, date], examples: ['string'] }
+              defaultValue: { type: string, examples: ['Q4-2025'] }
+        cacheTtlSec: { type: integer, default: 300 }
+
+    QueryResultResponse:
+      type: object
+      properties:
+        queryId: { type: string, format: uuid }
+        columns:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              type: { type: string }
+        rows:
+          type: array
+          items:
+            type: array
+            items: {}
+        rowCount: { type: integer }
+        cached: { type: boolean }
+        executionMs: { type: integer }
+
+    # ─── AI ───
+    GenerateDeckRequest:
+      type: object
+      required: [prompt]
+      properties:
+        prompt: { type: string, maxLength: 2000, examples: ['Create a Q4 revenue performance deck with 5 slides including KPIs, charts, and summary'] }
+        slideCount: { type: integer, minimum: 1, maximum: 30, default: 5 }
+        themeId: { type: string, format: uuid, nullable: true }
+        outline:
+          type: array
+          description: 'Optional structured outline (overrides prompt-based structure)'
+          items:
+            type: object
+            properties:
+              title: { type: string }
+              bullets: { type: array, items: { type: string } }
+        model: { type: string, enum: [llama3, mistral, auto], default: 'auto' }
+
+    GenerateDeckResponse:
+      type: object
+      properties:
+        documentId: { type: string, format: uuid }
+        content: { type: object, description: 'Full CDM JSON of generated deck' }
+        model: { type: string, description: 'Model actually used' }
+        tokensUsed: { type: integer }
+        generationTimeMs: { type: integer }
+
+    EditDeckRequest:
+      type: object
+      required: [documentId, instruction]
+      properties:
+        documentId: { type: string, format: uuid }
+        instruction: { type: string, maxLength: 1000, examples: ['Add a summary slide at the end with key takeaways'] }
+        model: { type: string, enum: [llama3, mistral, auto], default: 'auto' }
+
+    RewriteSlideRequest:
+      type: object
+      required: [documentId, slideId, instruction]
+      properties:
+        documentId: { type: string, format: uuid }
+        slideId: { type: string, format: uuid }
+        instruction: { type: string, maxLength: 1000, examples: ['Make this slide more concise and use bullet points'] }
+        model: { type: string, enum: [llama3, mistral, auto], default: 'auto' }
+
+    TranslateDeckRequest:
+      type: object
+      required: [documentId, targetLanguage]
+      properties:
+        documentId: { type: string, format: uuid }
+        targetLanguage: { type: string, pattern: '^[a-z]{2}(-[A-Z]{2})?$', examples: ['es', 'fr', 'ja'] }
+        preserveLayout: { type: boolean, default: true }
+
+    SuggestLayoutsRequest:
+      type: object
+      required: [documentId, slideId]
+      properties:
+        documentId: { type: string, format: uuid }
+        slideId: { type: string, format: uuid }
+
+    SuggestLayoutsResponse:
+      type: object
+      properties:
+        suggestions:
+          type: array
+          items:
+            type: object
+            properties:
+              layout: { type: string }
+              reasoning: { type: string }
+              confidence: { type: number, minimum: 0, maximum: 1 }
+
+    GenerateImageRequest:
+      type: object
+      required: [prompt]
+      properties:
+        prompt: { type: string, maxLength: 500, examples: ['A professional business chart showing growth trends'] }
+        width: { type: integer, default: 1024 }
+        height: { type: integer, default: 768 }
+        style: { type: string, enum: [photorealistic, illustration, diagram, abstract], default: 'illustration' }
+
+    GenerateImageResponse:
+      type: object
+      properties:
+        imageUrl: { type: string, format: uri }
+        width: { type: integer }
+        height: { type: integer }
+
+    AIEditResponse:
+      type: object
+      properties:
+        documentId: { type: string, format: uuid }
+        content: { type: object }
+        newVersion: { type: integer }
+        model: { type: string }
+        tokensUsed: { type: integer }
+
+    # ─── Export ───
+    RequestExportRequest:
+      type: object
+      required: [documentId, format]
+      properties:
+        documentId: { type: string, format: uuid }
+        format: { type: string, enum: [pptx, pdf] }
+        options:
+          type: object
+          properties:
+            includeSpeakerNotes: { type: boolean, default: true }
+            slideRange:
+              type: object
+              properties:
+                from: { type: integer, minimum: 0 }
+                to: { type: integer }
+
+    ExportStatusResponse:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        documentId: { type: string, format: uuid }
+        format: { type: string, enum: [pptx, pdf] }
+        status: { type: string, enum: [queued, processing, completed, failed] }
+        downloadUrl: { type: string, format: uri, nullable: true }
+        fileSizeBytes: { type: integer, nullable: true }
+        error: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        completedAt: { type: string, format: date-time, nullable: true }
+
+    # ─── Workflows ───
+    CreateScheduleRequest:
+      type: object
+      required: [name, templateId, cronExpr, exportFormat]
+      properties:
+        name: { type: string, maxLength: 255, examples: ['Weekly Revenue Deck'] }
+        templateId: { type: string, format: uuid }
+        dataSourceId: { type: string, format: uuid, nullable: true }
+        queryId: { type: string, format: uuid, nullable: true }
+        cronExpr: { type: string, examples: ['0 8 * * 1'] }
+        exportFormat: { type: string, enum: [pptx, pdf], default: 'pptx' }
+        deliveryConfig:
+          type: object
+          properties:
+            emails:
+              type: array
+              items: { type: string, format: email }
+            subject: { type: string, examples: ['Your Weekly Revenue Deck'] }
+            body: { type: string }
+
+    CreateTriggerRequest:
+      type: object
+      required: [name, templateId, triggerConfig]
+      properties:
+        name: { type: string, maxLength: 255 }
+        templateId: { type: string, format: uuid }
+        triggerConfig:
+          type: object
+          required: [type]
+          properties:
+            type: { type: string, enum: [webhook, data_change] }
+            webhookSecret: { type: string }
+
+    WorkflowJobResponse:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        type: { type: string, enum: [CRON, TRIGGER, MANUAL] }
+        templateId: { type: string, format: uuid }
+        cronExpr: { type: string, nullable: true }
+        exportFormat: { type: string }
+        isActive: { type: boolean }
+        nextRunAt: { type: string, format: date-time, nullable: true }
+        lastRun:
+          $ref: '#/components/schemas/WorkflowRunSummary'
+        createdAt: { type: string, format: date-time }
+
+    WorkflowRunSummary:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        status: { type: string, enum: [PENDING, QUEUED, RUNNING, COMPLETED, FAILED, CANCELLED, DEAD_LETTER] }
+        totalJobs: { type: integer }
+        completedJobs: { type: integer }
+        failedJobs: { type: integer }
+        startedAt: { type: string, format: date-time, nullable: true }
+        completedAt: { type: string, format: date-time, nullable: true }
+
+    WorkflowRunDetailResponse:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        workflowJobId: { type: string, format: uuid }
+        status: { type: string }
+        totalJobs: { type: integer }
+        completedJobs: { type: integer }
+        failedJobs: { type: integer }
+        error: { type: string, nullable: true }
+        metadata: { type: object }
+        startedAt: { type: string, format: date-time, nullable: true }
+        completedAt: { type: string, format: date-time, nullable: true }
+        createdAt: { type: string, format: date-time }
+
+paths:
+  # ═══════════════════════
+  # AUTH
+  # ═══════════════════════
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: Register new user and workspace
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              email: 'alex@company.com'
+              password: 's3cur3P@ssword!'
+              displayName: 'Alex Chen'
+              workspaceName: 'Marketing Team'
+      responses:
+        '201':
+          description: User created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+              example:
+                accessToken: 'eyJhbGciOiJIUzI1NiIs...'
+                refreshToken: 'dGhpcyBpcyBhIHJlZnJlc2g...'
+                expiresIn: 900
+                user:
+                  id: 'a1b2c3d4-0000-0000-0000-000000000001'
+                  email: 'alex@company.com'
+                  displayName: 'Alex Chen'
+                  avatarUrl: null
+                  workspaces:
+                    - id: 'ws-0001'
+                      name: 'Marketing Team'
+                      slug: 'marketing-team'
+                      role: 'OWNER'
+        '409':
+          description: Email already registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: Login with email and password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: 'alex@company.com'
+              password: 's3cur3P@ssword!'
+      responses:
+        '200':
+          description: Login successful
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+              example:
+                accessToken: 'eyJhbGciOiJIUzI1NiIs...'
+                refreshToken: 'dGhpcyBpcyBhIHJlZnJlc2g...'
+                expiresIn: 900
+                user:
+                  id: 'a1b2c3d4-0000-0000-0000-000000000001'
+                  email: 'alex@company.com'
+                  displayName: 'Alex Chen'
+                  avatarUrl: null
+                  workspaces:
+                    - id: 'ws-0001'
+                      name: 'Marketing Team'
+                      slug: 'marketing-team'
+                      role: 'OWNER'
+        '401':
+          description: Invalid credentials
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Refresh access token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+            example:
+              refreshToken: 'dGhpcyBpcyBhIHJlZnJlc2g...'
+      responses:
+        '200':
+          description: Token refreshed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthResponse'
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke refresh token
+      responses:
+        '204':
+          description: Logged out
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Get current user profile
+      responses:
+        '200':
+          description: User profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserProfile'
+
+  # ═══════════════════════
+  # DOCUMENTS
+  # ═══════════════════════
+  /documents:
+    post:
+      tags: [Documents]
+      summary: Create a new document
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDocumentRequest'
+            example:
+              title: 'Q4 Revenue Review'
+              folderId: null
+              themeId: null
+      responses:
+        '201':
+          description: Document created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentResponse'
+              example:
+                id: 'doc-0001'
+                workspaceId: 'ws-0001'
+                title: 'Q4 Revenue Review'
+                content:
+                  id: 'doc-0001'
+                  cdmVersion: '1.0.0'
+                  title: 'Q4 Revenue Review'
+                  sections:
+                    - id: 'sec-001'
+                      title: 'Untitled Section'
+                      sortOrder: 0
+                      slides:
+                        - id: 'slide-001'
+                          layout: 'title'
+                          sortOrder: 0
+                          blocks:
+                            - id: 'block-001'
+                              type: 'text'
+                              sortOrder: 0
+                              data:
+                                content: 'Q4 Revenue Review'
+                                level: 'h1'
+                                align: 'center'
+                          speakerNotes: null
+                          transition: 'none'
+                  theme:
+                    name: 'Default'
+                    colors:
+                      primary: '#2563EB'
+                      secondary: '#1E40AF'
+                      accent: '#F59E0B'
+                      background: '#FFFFFF'
+                      surface: '#F8FAFC'
+                      text: '#0F172A'
+                    fonts:
+                      heading: { family: 'Inter', weight: 700, sizePoints: 28 }
+                      body: { family: 'Inter', weight: 400, sizePoints: 14 }
+                  metadata:
+                    createdAt: '2026-01-15T10:30:00Z'
+                    updatedAt: '2026-01-15T10:30:00Z'
+                    author: 'Alex Chen'
+                    language: 'en'
+                    tags: []
+                    generationPrompt: null
+                cdmVersion: '1.0.0'
+                currentVersion: 1
+                folderId: null
+                createdBy: { id: 'user-001', displayName: 'Alex Chen' }
+                updatedAt: '2026-01-15T10:30:00Z'
+                createdAt: '2026-01-15T10:30:00Z'
+    get:
+      tags: [Documents]
+      summary: List documents in workspace
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, default: 20, maximum: 100 }
+        - name: folderId
+          in: query
+          schema: { type: string, format: uuid }
+        - name: search
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Paginated document list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DocumentResponse'
+                  pagination:
+                    $ref: '#/components/schemas/Pagination'
+
+  /documents/{docId}:
+    get:
+      tags: [Documents]
+      summary: Get document by ID
+      parameters:
+        - name: docId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Document found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentResponse'
+        '404':
+          description: Not found
+    put:
+      tags: [Documents]
+      summary: Update document (optimistic locking)
+      parameters:
+        - name: docId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDocumentRequest'
+            example:
+              title: 'Q4 Revenue Review — Updated'
+              content: { id: 'doc-0001', cdmVersion: '1.0.0', title: 'Q4 Revenue Review — Updated' }
+              expectedVersion: 1
+              changeNote: 'Added KPI slide'
+      responses:
+        '200':
+          description: Document updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentResponse'
+        '409':
+          description: Version conflict — refetch and retry
+    delete:
+      tags: [Documents]
+      summary: Soft-delete document
+      parameters:
+        - name: docId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204':
+          description: Document deleted
+
+  /documents/{docId}/versions:
+    get:
+      tags: [Documents]
+      summary: List document versions
+      parameters:
+        - name: docId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Version history
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DocumentVersionResponse'
+              example:
+                data:
+                  - id: 'ver-001'
+                    version: 2
+                    cdmVersion: '1.0.0'
+                    changeNote: 'Added KPI slide'
+                    createdBy: { id: 'user-001', displayName: 'Alex Chen' }
+                    createdAt: '2026-01-15T14:22:00Z'
+                  - id: 'ver-000'
+                    version: 1
+                    cdmVersion: '1.0.0'
+                    changeNote: null
+                    createdBy: { id: 'user-001', displayName: 'Alex Chen' }
+                    createdAt: '2026-01-15T10:30:00Z'
+
+  /documents/{docId}/versions/{version}/restore:
+    post:
+      tags: [Documents]
+      summary: Restore document to a previous version
+      parameters:
+        - name: docId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: version
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        '200':
+          description: Document restored (creates a new version)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentResponse'
+
+  /documents/{docId}/share:
+    post:
+      tags: [Documents]
+      summary: Create a share link
+      parameters:
+        - name: docId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateShareLinkRequest'
+            example:
+              password: null
+              allowDownload: true
+              expiresAt: '2026-03-01T00:00:00Z'
+      responses:
+        '201':
+          description: Share link created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShareLinkResponse'
+              example:
+                id: 'share-001'
+                token: 'abc123def456'
+                url: 'http://localhost:3000/shared/abc123def456'
+                allowDownload: true
+                expiresAt: '2026-03-01T00:00:00Z'
+                viewCount: 0
+                createdAt: '2026-01-15T10:30:00Z'
+
+  /shared/{token}:
+    get:
+      tags: [Documents]
+      summary: Get document by share link token
+      security: []
+      parameters:
+        - name: token
+          in: path
+          required: true
+          schema: { type: string }
+        - name: password
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Shared document
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentResponse'
+        '401':
+          description: Password required
+        '404':
+          description: Invalid or expired link
+
+  # ═══════════════════════
+  # TEMPLATES
+  # ═══════════════════════
+  /templates:
+    post:
+      tags: [Templates]
+      summary: Create a template
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTemplateRequest'
+            example:
+              name: 'Monthly Revenue Report'
+              description: 'Template for regional revenue reports with data bindings'
+              category: 'Reports'
+              content: { id: 'tmpl-001', cdmVersion: '1.0.0', title: '{{report_title}}' }
+      responses:
+        '201':
+          description: Template created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TemplateResponse'
+    get:
+      tags: [Templates]
+      summary: List templates
+      parameters:
+        - name: category
+          in: query
+          schema: { type: string }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, default: 20 }
+      responses:
+        '200':
+          description: Template list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/TemplateResponse'
+                  pagination:
+                    $ref: '#/components/schemas/Pagination'
+
+  /templates/{templateId}:
+    get:
+      tags: [Templates]
+      summary: Get template by ID
+      parameters:
+        - name: templateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Template found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TemplateResponse'
+    put:
+      tags: [Templates]
+      summary: Update template
+      parameters:
+        - name: templateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTemplateRequest'
+      responses:
+        '200':
+          description: Template updated
+    delete:
+      tags: [Templates]
+      summary: Delete template
+      parameters:
+        - name: templateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204':
+          description: Template deleted
+
+  /templates/{templateId}/bindings:
+    post:
+      tags: [Templates]
+      summary: Add a data binding to a template
+      parameters:
+        - name: templateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBindingRequest'
+            example:
+              queryId: 'query-001'
+              placeholder: '{{region_name}}'
+              columnName: 'region'
+              transform: 'uppercase'
+              defaultValue: 'N/A'
+      responses:
+        '201':
+          description: Binding created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BindingResponse'
+              example:
+                id: 'bind-001'
+                queryId: 'query-001'
+                placeholder: '{{region_name}}'
+                columnName: 'region'
+                transform: 'uppercase'
+                defaultValue: 'N/A'
+
+  /templates/{templateId}/bindings/{bindingId}:
+    put:
+      tags: [Templates]
+      summary: Update a binding
+      parameters:
+        - name: templateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: bindingId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBindingRequest'
+      responses:
+        '200':
+          description: Binding updated
+    delete:
+      tags: [Templates]
+      summary: Delete a binding
+      parameters:
+        - name: templateId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: bindingId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204':
+          description: Binding deleted
+
+  # ═══════════════════════
+  # DATA SOURCES
+  # ═══════════════════════
+  /data-sources:
+    post:
+      tags: [DataSources]
+      summary: Add a data source
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDataSourceRequest'
+            example:
+              name: 'Analytics DB'
+              type: 'POSTGRESQL'
+              config:
+                host: 'analytics-db.internal'
+                port: 5432
+                database: 'analytics'
+                username: 'readonly_user'
+              credentials:
+                password: 's3cur3p@ss'
+      responses:
+        '201':
+          description: Data source created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataSourceResponse'
+              example:
+                id: 'ds-001'
+                name: 'Analytics DB'
+                type: 'POSTGRESQL'
+                config: { host: 'analytics-db.internal', port: 5432, database: 'analytics', username: 'readonly_user' }
+                isActive: true
+                lastTestedAt: null
+                lastTestOk: null
+                createdAt: '2026-01-15T10:30:00Z'
+    get:
+      tags: [DataSources]
+      summary: List data sources
+      responses:
+        '200':
+          description: Data source list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DataSourceResponse'
+
+  /data-sources/{dsId}:
+    get:
+      tags: [DataSources]
+      summary: Get data source
+      parameters:
+        - name: dsId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Data source found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataSourceResponse'
+    delete:
+      tags: [DataSources]
+      summary: Delete data source
+      parameters:
+        - name: dsId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204':
+          description: Data source deleted
+
+  /data-sources/{dsId}/test:
+    post:
+      tags: [DataSources]
+      summary: Test data source connection
+      parameters:
+        - name: dsId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Connection test result
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestConnectionResponse'
+              example:
+                success: true
+                latencyMs: 42
+                error: null
+                tables: ['sales', 'customers', 'products', 'regions']
+
+  /data-sources/{dsId}/queries:
+    post:
+      tags: [DataSources]
+      summary: Create a saved query
+      parameters:
+        - name: dsId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateQueryRequest'
+            example:
+              dataSourceId: 'ds-001'
+              name: 'Revenue by Region'
+              queryText: 'SELECT region, SUM(revenue) as total FROM sales WHERE quarter = $1 GROUP BY region'
+              parameters:
+                - { name: 'quarter', type: 'string', defaultValue: 'Q4-2025' }
+              cacheTtlSec: 300
+      responses:
+        '201':
+          description: Query created
+
+  /data-sources/{dsId}/queries/{queryId}/run:
+    post:
+      tags: [DataSources]
+      summary: Execute a saved query
+      parameters:
+        - name: dsId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: queryId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                parameters:
+                  type: object
+                  additionalProperties: true
+                  examples:
+                    - { quarter: 'Q4-2025' }
+                bypassCache: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Query results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueryResultResponse'
+              example:
+                queryId: 'query-001'
+                columns:
+                  - { name: 'region', type: 'text' }
+                  - { name: 'total', type: 'numeric' }
+                rows:
+                  - ['North America', 1800000]
+                  - ['EMEA', 1200000]
+                  - ['APAC', 850000]
+                  - ['LATAM', 350000]
+                rowCount: 4
+                cached: false
+                executionMs: 127
+
+  /data-sources/{dsId}/queries/{queryId}/results:
+    get:
+      tags: [DataSources]
+      summary: Get cached query results
+      parameters:
+        - name: dsId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: queryId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Cached results (or 404 if no cached results)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QueryResultResponse'
+
+  # ═══════════════════════
+  # AI
+  # ═══════════════════════
+  /ai/generate-deck:
+    post:
+      tags: [AI]
+      summary: Generate a complete deck from a prompt via Ollama
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GenerateDeckRequest'
+            example:
+              prompt: 'Create a Q4 revenue performance deck with 5 slides including a title, KPIs, regional chart, summary table, and next steps'
+              slideCount: 5
+              themeId: null
+              model: 'auto'
+      responses:
+        '200':
+          description: Deck generated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenerateDeckResponse'
+              example:
+                documentId: 'doc-gen-001'
+                content: { id: 'doc-gen-001', cdmVersion: '1.0.0', title: 'Q4 Revenue Performance' }
+                model: 'mistral'
+                tokensUsed: 3847
+                generationTimeMs: 12450
+
+  /ai/edit-deck:
+    post:
+      tags: [AI]
+      summary: Edit an entire deck with an AI instruction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EditDeckRequest'
+            example:
+              documentId: 'doc-001'
+              instruction: 'Add a summary slide at the end with key takeaways'
+              model: 'auto'
+      responses:
+        '200':
+          description: Deck edited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIEditResponse'
+
+  /ai/rewrite-slide:
+    post:
+      tags: [AI]
+      summary: Rewrite a single slide with an AI instruction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RewriteSlideRequest'
+            example:
+              documentId: 'doc-001'
+              slideId: 'slide-002'
+              instruction: 'Make this slide more concise and professional'
+              model: 'auto'
+      responses:
+        '200':
+          description: Slide rewritten
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIEditResponse'
+
+  /ai/translate-deck:
+    post:
+      tags: [AI]
+      summary: Translate a deck to another language
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TranslateDeckRequest'
+            example:
+              documentId: 'doc-001'
+              targetLanguage: 'es'
+              preserveLayout: true
+      responses:
+        '200':
+          description: Deck translated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AIEditResponse'
+
+  /ai/suggest-layouts:
+    post:
+      tags: [AI]
+      summary: Get AI-suggested layouts for a slide
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SuggestLayoutsRequest'
+            example:
+              documentId: 'doc-001'
+              slideId: 'slide-003'
+      responses:
+        '200':
+          description: Layout suggestions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuggestLayoutsResponse'
+              example:
+                suggestions:
+                  - layout: 'twoColumn'
+                    reasoning: 'This slide has a chart and a table — side-by-side layout improves readability'
+                    confidence: 0.85
+                  - layout: 'titleAndContent'
+                    reasoning: 'Single content area with chart above table works for sequential reading'
+                    confidence: 0.72
+
+  /ai/generate-image:
+    post:
+      tags: [AI]
+      summary: Generate an image via self-hosted AUTOMATIC1111 Stable Diffusion
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GenerateImageRequest'
+            example:
+              prompt: 'A clean, modern illustration of a growth chart with upward trend'
+              width: 1024
+              height: 768
+              style: 'illustration'
+      responses:
+        '200':
+          description: Image generated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenerateImageResponse'
+              example:
+                imageUrl: 'http://localhost:9000/deckforge/images/gen-img-001.png'
+                width: 1024
+                height: 768
+
+  # ═══════════════════════
+  # EXPORT
+  # ═══════════════════════
+  /export/request:
+    post:
+      tags: [Export]
+      summary: Request PPTX or PDF export (async via BullMQ)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RequestExportRequest'
+            example:
+              documentId: 'doc-001'
+              format: 'pptx'
+              options:
+                includeSpeakerNotes: true
+      responses:
+        '202':
+          description: Export job queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportStatusResponse'
+              example:
+                id: 'export-001'
+                documentId: 'doc-001'
+                format: 'pptx'
+                status: 'queued'
+                downloadUrl: null
+                fileSizeBytes: null
+                error: null
+                createdAt: '2026-01-15T10:30:00Z'
+                completedAt: null
+
+  /export/{exportId}/status:
+    get:
+      tags: [Export]
+      summary: Check export job status
+      parameters:
+        - name: exportId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Export status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExportStatusResponse'
+              example:
+                id: 'export-001'
+                documentId: 'doc-001'
+                format: 'pptx'
+                status: 'completed'
+                downloadUrl: 'http://localhost:9000/deckforge/exports/export-001.pptx?X-Amz-...'
+                fileSizeBytes: 245760
+                error: null
+                createdAt: '2026-01-15T10:30:00Z'
+                completedAt: '2026-01-15T10:30:04Z'
+
+  /export/{exportId}/download:
+    get:
+      tags: [Export]
+      summary: Download exported file (redirects to MinIO presigned URL)
+      parameters:
+        - name: exportId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '302':
+          description: Redirect to MinIO presigned URL
+          headers:
+            Location:
+              schema: { type: string, format: uri }
+        '404':
+          description: Export not found or not yet completed
+
+  # ═══════════════════════
+  # WORKFLOWS
+  # ═══════════════════════
+  /workflows/schedules:
+    post:
+      tags: [Workflows]
+      summary: Create a cron-scheduled workflow
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateScheduleRequest'
+            example:
+              name: 'Weekly Revenue Deck'
+              templateId: 'tmpl-001'
+              dataSourceId: 'ds-001'
+              queryId: 'query-001'
+              cronExpr: '0 8 * * 1'
+              exportFormat: 'pptx'
+              deliveryConfig:
+                emails: ['vp-na@company.com', 'vp-emea@company.com']
+                subject: 'Your Weekly Revenue Deck'
+                body: 'Please find your personalized revenue deck attached.'
+      responses:
+        '201':
+          description: Schedule created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowJobResponse'
+              example:
+                id: 'wf-001'
+                name: 'Weekly Revenue Deck'
+                type: 'CRON'
+                templateId: 'tmpl-001'
+                cronExpr: '0 8 * * 1'
+                exportFormat: 'pptx'
+                isActive: true
+                nextRunAt: '2026-01-20T08:00:00Z'
+                lastRun: null
+                createdAt: '2026-01-15T10:30:00Z'
+
+  /workflows/triggers:
+    post:
+      tags: [Workflows]
+      summary: Create a trigger-based workflow
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTriggerRequest'
+            example:
+              name: 'New Deal Closed Deck'
+              templateId: 'tmpl-002'
+              triggerConfig:
+                type: 'webhook'
+                webhookSecret: 'whsec_abc123'
+      responses:
+        '201':
+          description: Trigger created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowJobResponse'
+
+  /workflows/{workflowId}/run:
+    post:
+      tags: [Workflows]
+      summary: Manually trigger a workflow run
+      parameters:
+        - name: workflowId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                parameterOverrides:
+                  type: object
+                  additionalProperties: true
+      responses:
+        '202':
+          description: Run queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRunSummary'
+              example:
+                id: 'run-001'
+                status: 'QUEUED'
+                totalJobs: 4
+                completedJobs: 0
+                failedJobs: 0
+                startedAt: null
+                completedAt: null
+
+  /workflows/{workflowId}/runs:
+    get:
+      tags: [Workflows]
+      summary: List workflow runs
+      parameters:
+        - name: workflowId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: page
+          in: query
+          schema: { type: integer, default: 1 }
+        - name: pageSize
+          in: query
+          schema: { type: integer, default: 20 }
+      responses:
+        '200':
+          description: Run history
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/WorkflowRunSummary'
+                  pagination:
+                    $ref: '#/components/schemas/Pagination'
+
+  /workflows/runs/{runId}:
+    get:
+      tags: [Workflows]
+      summary: Get detailed run information
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Run details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRunDetailResponse'
+
+  /workflows/runs/{runId}/retry:
+    post:
+      tags: [Workflows]
+      summary: Retry a failed run
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '202':
+          description: Retry queued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRunSummary'
+
+  /workflows/runs/{runId}/cancel:
+    post:
+      tags: [Workflows]
+      summary: Cancel a running or queued run
+      parameters:
+        - name: runId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200':
+          description: Run cancelled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRunSummary'

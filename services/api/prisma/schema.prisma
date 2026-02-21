@@ -1,0 +1,311 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Auth ───
+
+model User {
+  id            String         @id @default(uuid())
+  email         String         @unique
+  passwordHash  String
+  displayName   String
+  avatarUrl     String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  memberships   Membership[]
+  refreshTokens RefreshToken[]
+  auditLogs     AuditLog[]
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  revoked   Boolean  @default(false)
+
+  @@index([userId])
+}
+
+// ─── Workspace & RBAC ───
+
+model Workspace {
+  id          String       @id @default(uuid())
+  name        String
+  slug        String       @unique
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  memberships Membership[]
+  documents   Document[]
+  templates   Template[]
+  dataSources DataSource[]
+  folders     Folder[]
+  themes      Theme[]
+  workflowJobs WorkflowJob[]
+  auditLogs   AuditLog[]
+}
+
+enum Role {
+  OWNER
+  EDITOR
+  VIEWER
+  DATA_MANAGER
+  WORKFLOW_MANAGER
+}
+
+model Membership {
+  id          String    @id @default(uuid())
+  userId      String
+  workspaceId String
+  role        Role      @default(EDITOR)
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+
+  @@unique([userId, workspaceId])
+  @@index([workspaceId])
+}
+
+// ─── Documents ───
+
+model Folder {
+  id          String    @id @default(uuid())
+  name        String
+  parentId    String?
+  parent      Folder?   @relation("FolderTree", fields: [parentId], references: [id])
+  children    Folder[]  @relation("FolderTree")
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  documents   Document[]
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId])
+}
+
+model Document {
+  id             String          @id @default(uuid())
+  title          String
+  content        Json            // CDM JSON
+  currentVersion Int             @default(1)
+  templateId     String?
+  template       Template?       @relation(fields: [templateId], references: [id])
+  folderId       String?
+  folder         Folder?         @relation(fields: [folderId], references: [id])
+  workspaceId    String
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdById    String
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  snapshots      Snapshot[]
+  exportJobs     ExportJob[]
+  shareLinks     ShareLink[]
+
+  @@index([workspaceId])
+  @@index([folderId])
+}
+
+model Snapshot {
+  id         String   @id @default(uuid())
+  documentId String
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  version    Int
+  content    Json
+  createdAt  DateTime @default(now())
+  createdById String
+
+  @@index([documentId])
+}
+
+// ─── Templates ───
+
+model Template {
+  id          String      @id @default(uuid())
+  name        String
+  description String?
+  content     Json        // CDM JSON template
+  thumbnail   String?
+  isPublic    Boolean     @default(false)
+  workspaceId String
+  workspace   Workspace   @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  documents   Document[]
+  workflowJobs WorkflowJob[]
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  @@index([workspaceId])
+}
+
+// ─── Themes ───
+
+model Theme {
+  id          String    @id @default(uuid())
+  name        String
+  colors      Json
+  fonts       Json
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+
+  @@index([workspaceId])
+}
+
+// ─── Data Sources ───
+
+enum DataSourceType {
+  POSTGRESQL
+  GOOGLE_SHEETS
+}
+
+model DataSource {
+  id          String         @id @default(uuid())
+  name        String
+  type        DataSourceType
+  config      Json           // Connection config (non-sensitive)
+  workspaceId String
+  workspace   Workspace      @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  credentials CredentialsMeta?
+  queries     Query[]
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  @@index([workspaceId])
+}
+
+model CredentialsMeta {
+  id            String     @id @default(uuid())
+  dataSourceId  String     @unique
+  dataSource    DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Cascade)
+  encryptedBlob String     // AES-256-GCM encrypted
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+}
+
+model Query {
+  id           String     @id @default(uuid())
+  name         String
+  queryText    String
+  parameters   Json       @default("[]")
+  dataSourceId String
+  dataSource   DataSource @relation(fields: [dataSourceId], references: [id], onDelete: Cascade)
+  workflowJobs WorkflowJob[]
+  createdAt    DateTime   @default(now())
+
+  @@index([dataSourceId])
+}
+
+// ─── Exports ───
+
+enum ExportFormat {
+  PPTX
+  PDF
+}
+
+enum ExportStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model ExportJob {
+  id          String       @id @default(uuid())
+  documentId  String
+  document    Document     @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  format      ExportFormat
+  status      ExportStatus @default(QUEUED)
+  fileUrl     String?
+  error       String?
+  createdAt   DateTime     @default(now())
+  completedAt DateTime?
+
+  @@index([documentId])
+}
+
+// ─── Sharing ───
+
+model ShareLink {
+  id          String    @id @default(uuid())
+  documentId  String
+  document    Document  @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  token       String    @unique @default(uuid())
+  expiresAt   DateTime?
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+
+  @@index([documentId])
+}
+
+// ─── Workflows ───
+
+enum WorkflowJobType {
+  CRON
+  MANUAL
+}
+
+model WorkflowJob {
+  id             String          @id @default(uuid())
+  name           String
+  type           WorkflowJobType @default(MANUAL)
+  cronExpr       String?
+  templateId     String
+  template       Template        @relation(fields: [templateId], references: [id])
+  dataSourceId   String?
+  queryId        String?
+  query          Query?          @relation(fields: [queryId], references: [id])
+  exportFormat   String          @default("pptx")
+  deliveryConfig Json?
+  workspaceId    String
+  workspace      Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  isActive       Boolean         @default(true)
+  nextRunAt      DateTime?
+  lastRunId      String?
+  runs           WorkflowRun[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  @@index([workspaceId])
+}
+
+model WorkflowRun {
+  id             String      @id @default(uuid())
+  workflowJobId  String
+  workflowJob    WorkflowJob @relation(fields: [workflowJobId], references: [id], onDelete: Cascade)
+  status         String      @default("QUEUED")
+  totalJobs      Int         @default(0)
+  completedJobs  Int         @default(0)
+  failedJobs     Int         @default(0)
+  error          String?
+  metadata       Json?
+  startedAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime    @default(now())
+
+  @@index([workflowJobId])
+}
+
+// ─── Audit Log ───
+
+model AuditLog {
+  id           String    @id @default(uuid())
+  workspaceId  String
+  workspace    Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  userId       String
+  user         User      @relation(fields: [userId], references: [id])
+  action       String
+  resourceType String
+  resourceId   String
+  metadata     Json?
+  ipAddress    String?
+  userAgent    String?
+  createdAt    DateTime  @default(now())
+
+  @@index([workspaceId, createdAt])
+  @@index([userId])
+}

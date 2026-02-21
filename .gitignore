@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build
+dist/
+.next/
+out/
+*.tsbuildinfo
+
+# Environment
+.env
+.env.local
+.env.*.local
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Test
+coverage/
+
+# Turbo
+.turbo/
+
+# Prisma
+services/api/prisma/migrations/
+
+# Docker volumes
+postgres_data/
+redis_data/
+minio_data/
+ollama_data/

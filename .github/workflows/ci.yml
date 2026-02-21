@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: deckforge
+          POSTGRES_PASSWORD: deckforge
+          POSTGRES_DB: deckforge_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm turbo lint
+
+      - name: Build packages
+        run: pnpm turbo build
+
+      - name: Test CDM
+        run: pnpm --filter @deckforge/cdm test
+        env:
+          DATABASE_URL: postgresql://deckforge:deckforge@localhost:5432/deckforge_test
+
+  docker-build:
+    runs-on: ubuntu-latest
+    needs: lint-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        service: [web, api, worker]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build ${{ matrix.service }} image
+        run: |
+          if [ "${{ matrix.service }}" = "web" ]; then
+            docker build -f apps/web/Dockerfile -t deckforge/${{ matrix.service }}:${{ github.sha }} .
+          elif [ "${{ matrix.service }}" = "api" ]; then
+            docker build -f services/api/Dockerfile -t deckforge/${{ matrix.service }}:${{ github.sha }} .
+          else
+            docker build -f services/worker/Dockerfile -t deckforge/${{ matrix.service }}:${{ github.sha }} .
+          fi
